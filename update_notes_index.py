@@ -63,6 +63,16 @@ CATEGORY_DESCRIPTIONS: Dict[str, str] = {
 PLACEHOLDER_DESCRIPTION = "（待补充简介）"
 
 # -----------------------------
+# 手工登记的独立页面（HTML 报告等，不会被 *.md 扫描到）
+# 结构：{分类目录名: [(日期, 标题, 相对分类目录的链接), ...]}
+# -----------------------------
+EXTRA_ENTRIES: Dict[str, List[Tuple[str, str, str]]] = {
+    "markets": [
+        ("2026-12-02", "QQQ、SPY、BRK-B 长期表现报告（30 年 & 20 年）", "qqq_spy_brk/report.html"),
+    ],
+}
+
+# -----------------------------
 # 数据结构
 # -----------------------------
 class Category(NamedTuple):
@@ -405,6 +415,18 @@ def build_note_entries(note_files: Iterable[Path]) -> List[NoteEntry]:
     )
 
 
+def build_extra_entries(category: Category) -> List[Tuple[datetime, str, str, str]]:
+    """把 EXTRA_ENTRIES 中登记的独立页面转换成 (日期, 日期字符串, 标题, 链接) 列表。"""
+    rows: List[Tuple[datetime, str, str, str]] = []
+    for date_str, title, href in EXTRA_ENTRIES.get(category.directory.name, []):
+        try:
+            date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        rows.append((date, date_str, md_escape(title), href))
+    return rows
+
+
 def gather_categories(nav_entries: Sequence[Tuple[str, str]]) -> List[Category]:
     """根据 mkdocs 导航与目录实际情况列出分类。"""
     categories: List[Category] = []
@@ -477,7 +499,7 @@ def render_index(entries: Iterable[str]) -> str:
 # "全部笔记索引"生成（一级扫描）
 # -----------------------------
 def build_all_notes_sections(categories: Sequence[Category]) -> List[str]:
-    """按分类生成全部笔记的 Markdown 段落（仅扫描分类目录下的一级 .md 文件）。"""
+    """按分类生成全部笔记的 Markdown 段落（扫描分类目录下的一级 .md，并合并手工登记的独立页面）。"""
     sections: List[str] = []
 
     for category in categories:
@@ -489,15 +511,24 @@ def build_all_notes_sections(categories: Sequence[Category]) -> List[str]:
             )
         )
 
-        if not note_entries:
+        rows = [
+            (entry.date, entry.date.strftime("%Y-%m-%d"), entry.title,
+             rel_url(category.directory.name, entry.file.name))
+            for entry in note_entries
+        ]
+        rows += [
+            (date, date_str, title, rel_url(category.directory.name, href))
+            for date, date_str, title, href in build_extra_entries(category)
+        ]
+        rows.sort(key=lambda row: (-row[0].timestamp(), row[2].lower()))
+
+        if not rows:
             continue
 
         sections.append(f"## {md_escape(category.title)}")
 
-        for entry in note_entries:
-            rel_path = rel_url(category.directory.name, entry.file.name)
-            date_str = entry.date.strftime("%Y-%m-%d")
-            sections.append(f"- {date_str} [{entry.title}]({rel_path})")
+        for _, date_str, title, href in rows:
+            sections.append(f"- {date_str} [{title}]({href})")
 
         sections.append("")
 
@@ -515,22 +546,28 @@ def render_all_notes(categories: Sequence[Category]) -> str:
 # 分类目录 index.md 生成/更新
 # -----------------------------
 def build_category_index(category: Category) -> str:
-    """为每个分类目录生成 index.md 内容（自动列出该分类下的笔记）。"""
+    """为每个分类目录生成 index.md 内容（自动列出该分类下的笔记 + 手工登记的独立页面）。"""
     entries = build_note_entries(
         (f for f in category.directory.glob("*.md") if f.name.lower() != "index.md")
     )
+    rows = [
+        (entry.date, entry.date.strftime("%Y-%m-%d"), entry.title, rel_url(entry.file.name))
+        for entry in entries
+    ]
+    rows += build_extra_entries(category)
+    rows.sort(key=lambda row: (-row[0].timestamp(), row[2].lower()))
+
     parts: List[str] = [f"# {md_escape(category.title)}", ""]
     parts.append("> 本目录列出该分类下的全部原始笔记，方便在站点导航中快速定位。")
     parts.append("> 本页由脚本自动生成，列出该分类下的所有笔记。")
     parts.append("")
-    if not entries:
+    if not rows:
         parts.append("_（暂无条目）_")
         parts.append("")
         return "\n".join(parts).rstrip() + "\n"
 
-    for entry in entries:
-        date_str = entry.date.strftime("%Y-%m-%d")
-        parts.append(f"- {date_str} [{entry.title}]({rel_url(entry.file.name)})")
+    for _, date_str, title, href in rows:
+        parts.append(f"- {date_str} [{title}]({href})")
     parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
